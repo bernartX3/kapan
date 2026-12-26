@@ -15,8 +15,7 @@ use std::time::{Duration, Instant};
 const SLOW_EVERY: Duration = Duration::from_secs(60);
 
 pub struct Collector {
-    /// Anahtar: yol; değer: (değişiklik zamanı, boyut, imza). İmza doğrulamak pahalıdır.
-    signatures: HashMap<String, (u64, u64, Signature)>,
+    signatures: sign::Cache,
     /// Güvenilenleri tanımak için özetler; büyük dosyaları her taramada yeniden okumamak için.
     hashes: HashMap<String, (u64, u64, String)>,
     /// Dosya tarayıcısıyla paylaşılır.
@@ -31,7 +30,7 @@ pub struct Collector {
 impl Default for Collector {
     fn default() -> Self {
         Self {
-            signatures: HashMap::new(),
+            signatures: sign::Cache::default(),
             hashes: HashMap::new(),
             contents: Shared::default(),
             touches: Touches::default(),
@@ -85,28 +84,17 @@ impl Collector {
             }
         }
         for (lower, path) in rules::files_to_inspect(&snap, &exists) {
-            if let Some(facts) = self.inspect(&lower, &path) {
+            if let Some(facts) = self.inspect(&path) {
                 snap.files.insert(lower, facts);
             }
         }
         Ok(snap)
     }
 
-    fn inspect(&mut self, lower: &str, path: &str) -> Option<FileFacts> {
+    fn inspect(&mut self, path: &str) -> Option<FileFacts> {
         const HIDDEN: u32 = 2;
         let meta = std::fs::metadata(path).ok()?;
-        let (modified, size) = (meta.last_write_time(), meta.file_size());
-        let signature = match self.signatures.get(lower) {
-            Some((m, s, sig)) if (*m, *s) == (modified, size) => sig.clone(),
-            _ => {
-                let sig = sign::check(path);
-                // Okunamadıysa sonraki taramada yeniden denensin.
-                if sig != Signature::Unknown {
-                    self.signatures.insert(lower.into(), (modified, size, sig.clone()));
-                }
-                sig
-            }
-        };
+        let signature = self.signatures.check(path)?;
         let age = meta.created().ok().and_then(|c| c.elapsed().ok());
         Some(FileFacts {
             signature,

@@ -2,13 +2,38 @@
 
 use super::{Handle, from_wide, wide};
 use crate::model::Signature;
+use std::collections::HashMap;
 use std::ffi::c_void;
+use std::os::windows::fs::MetadataExt;
 use windows::Win32::Foundation::{GENERIC_READ, HANDLE, HWND};
 use windows::Win32::Security::Cryptography::Catalog::*;
 use windows::Win32::Security::Cryptography::{CERT_NAME_SIMPLE_DISPLAY_TYPE, CertGetNameStringW};
 use windows::Win32::Security::WinTrust::*;
 use windows::Win32::Storage::FileSystem::*;
 use windows::core::PCWSTR;
+
+/// İmza doğrulamak pahalıdır; dosya değişmedikçe sonucu hatırlar.
+#[derive(Default)]
+pub struct Cache(HashMap<String, (u64, u64, Signature)>);
+
+impl Cache {
+    pub fn check(&mut self, path: &str) -> Option<Signature> {
+        let meta = std::fs::metadata(path).ok()?;
+        let (modified, size) = (meta.last_write_time(), meta.file_size());
+        let lower = path.to_lowercase();
+        if let Some((m, s, sig)) = self.0.get(&lower)
+            && (*m, *s) == (modified, size)
+        {
+            return Some(sig.clone());
+        }
+        let sig = check(path);
+        // Okunamadıysa sonraki seferde yeniden denensin.
+        if sig != Signature::Unknown {
+            self.0.insert(lower, (modified, size, sig.clone()));
+        }
+        Some(sig)
+    }
+}
 
 const NO_SIGNATURE: u32 = 0x800B0100;
 const PROVIDER_UNKNOWN: u32 = 0x800B0001;

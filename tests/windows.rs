@@ -3,7 +3,7 @@
 #![cfg(windows)]
 
 use kapan::model::*;
-use kapan::win::bait::{self, Baits, Touches};
+use kapan::win::bait::{self, Baits, Options, Touches};
 use kapan::win::collect::Collector;
 use kapan::win::files::{DISCORD_CORE, Scanner, holders};
 use kapan::win::reg::{Key, Raw};
@@ -45,6 +45,39 @@ impl Drop for Dummy {
 #[ignore = "yalnızca diğer testlerin başlattığı zararsız kopyada çalışır"]
 fn dummy_sleep() {
     std::thread::sleep(std::time::Duration::from_secs(60));
+}
+
+#[test]
+#[ignore = "yalnızca diğer testlerin başlattığı zararsız kopyada çalışır"]
+fn dummy_protected() {
+    kapan::win::protect_self().unwrap();
+    std::thread::sleep(std::time::Duration::from_secs(60));
+}
+
+/// Kapan'ın gerçek hali: önce kendini korur, sonra nöbet kurar ve bir okuyanı yakalar.
+#[test]
+#[ignore = "yalnızca diğer testlerin başlattığı kopyada çalışır; süreci kalıcı olarak kilitler"]
+fn dummy_protected_watcher() {
+    let dir = PathBuf::from(std::env::var("KAPAN_TEST_OKU").unwrap());
+    kapan::win::protect_self().unwrap();
+    let store = Store::open(dir.join("kasa")).unwrap();
+    let (local, roaming, touches) = (dir.join("yerel"), dir.join("gezici"), Touches::default());
+    let baits = Baits::start(&store, &local, &roaming, BAITS, touches.clone(), || {}).expect("nöbet kurulabilmeli");
+    read_all(&dir.join("okuyan.exe"), &local, false);
+    let seen = wait_for(&touches, |t| !t.is_empty());
+    baits.remove().unwrap();
+    assert_eq!(seen.len(), 1);
+}
+
+#[test]
+fn watching_works_while_protected() {
+    let _one = one_watcher();
+    let dir = Dir::new("birlikte");
+    let exe = plant(&dir, "okuyan.exe");
+    let mut c = Command::new(&exe);
+    c.args(["--ignored", "--exact", "dummy_protected_watcher"]).env("KAPAN_TEST_OKU", &dir.0);
+    let out = c.output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
 }
 
 /// Hırsız rolü: `KAPAN_TEST_OKU` klasöründeki her dosyayı okur, hiçbir yere göndermez.
@@ -320,6 +353,26 @@ fn shortened_paths_are_expanded() {
     assert_eq!(long_path(Path::new(r"C:\yok\boyle")), PathBuf::from(r"C:\yok\boyle"));
 }
 
+const BAITS: Options = Options { baits: true, guard: false };
+const GUARD: Options = Options { baits: false, guard: true };
+
+/// Gerçekte tek bir Kapan çalışır; nöbetçi testleri de birbirinin programlarını bekletmesin.
+fn one_watcher() -> std::sync::MutexGuard<'static, ()> {
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    ONE.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Nöbetçi sonucu ayrı bir iş parçacığında yazar; gelmesini bekler.
+fn wait_for(touches: &Touches, done: impl Fn(&[Touch]) -> bool) -> Vec<Touch> {
+    for _ in 0..100 {
+        if done(&bait::lock(touches)) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+    }
+    bait::lock(touches).clone()
+}
+
 fn read_all(exe: &Path, dir: &Path, only_list: bool) -> u32 {
     let mut c = Command::new(exe);
     c.args(["--ignored", "--exact", "dummy_reader"]).env("KAPAN_TEST_OKU", dir).stdout(Stdio::null());
@@ -334,6 +387,7 @@ fn read_all(exe: &Path, dir: &Path, only_list: bool) -> u32 {
 
 #[test]
 fn bait_names_the_program_that_opened_it() {
+    let _one = one_watcher();
     let dir = Dir::new("tuzak");
     let (local, roaming) = (dir.0.join("yerel"), dir.0.join("gezici"));
     fs::create_dir_all(&local).unwrap();
@@ -342,7 +396,7 @@ fn bait_names_the_program_that_opened_it() {
     fs::create_dir_all(mine.parent().unwrap()).unwrap();
     fs::write(&mine, "gerçek").unwrap();
     let (store, touches) = (dir.store(), Touches::default());
-    let baits = Baits::start(&store, &local, &roaming, touches.clone(), || {}).unwrap();
+    let baits = Baits::start(&store, &local, &roaming, BAITS, touches.clone(), || {}).unwrap();
     let placed = store.baits();
     assert!(baits.count >= 12 && placed.iter().all(|p| Path::new(&p.path).exists()), "{placed:?}");
     assert!(!placed.iter().any(|p| p.top.ends_with("Armory")));
@@ -354,7 +408,7 @@ fn bait_names_the_program_that_opened_it() {
     assert!(bait::lock(&touches).is_empty(), "listelemek ya da Kapan'ın kendisi alarm vermemeli");
 
     let pid = read_all(&exe, &local, false);
-    let seen = bait::lock(&touches).clone();
+    let seen = wait_for(&touches, |t| t.iter().any(|t| t.baits.len() == 3));
     assert_eq!(seen.len(), 1, "{seen:?}");
     assert_eq!(seen[0].proc.pid, pid);
     assert_eq!(seen[0].baits.len(), 3, "üç tarayıcı klasörünün üçü de görülmeli");
@@ -375,12 +429,13 @@ fn bait_names_the_program_that_opened_it() {
 
 #[test]
 fn changed_bait_is_left_alone() {
+    let _one = one_watcher();
     let dir = Dir::new("tuzak2");
     let (local, roaming) = (dir.0.join("yerel"), dir.0.join("gezici"));
     let store = dir.store();
     fs::create_dir_all(&local).unwrap();
     fs::create_dir_all(&roaming).unwrap();
-    let baits = Baits::start(&store, &local, &roaming, Touches::default(), || {}).unwrap();
+    let baits = Baits::start(&store, &local, &roaming, BAITS, Touches::default(), || {}).unwrap();
     let placed = store.baits();
     let changed = PathBuf::from(&placed[0].path);
     fs::write(&changed, "başkasının verisi").unwrap();
@@ -390,4 +445,103 @@ fn changed_bait_is_left_alone() {
     bait::clear(&store).unwrap();
     assert_eq!(fs::read_to_string(&changed).unwrap(), "başkasının verisi");
     assert!(placed[1..].iter().all(|p| !Path::new(&p.path).exists()));
+}
+
+#[test]
+fn real_account_files_are_guarded_without_breaking_them() {
+    let _one = one_watcher();
+    let dir = Dir::new("gercek");
+    let (local, roaming, store) = (dir.0.join("yerel"), dir.0.join("gezici"), dir.store());
+    let discord = roaming.join("discord").join("Local State");
+    let chrome = local.join(r"Google\Chrome\User Data").join("Local State");
+    for f in [&discord, &chrome] {
+        fs::create_dir_all(f.parent().unwrap()).unwrap();
+        fs::write(f, "{}").unwrap();
+    }
+    let touches = Touches::default();
+    let guard = Baits::start(&store, &local, &roaming, GUARD, touches.clone(), || {}).unwrap();
+    assert_eq!((guard.count, &guard.guarded[..]), (0, &["Discord", "Chrome"][..]));
+
+    // Uygulamalar bu dosyayı, yenisini yanına yazıp üstüne taşıyarak günceller.
+    let new = discord.with_extension("tmp");
+    for i in 0..60 {
+        fs::write(&new, format!("{i}")).unwrap();
+        fs::rename(&new, &discord).expect("nöbet varken yenilenebilmeli");
+    }
+    assert_eq!(fs::read_to_string(&discord).unwrap(), "59");
+    std::thread::sleep(std::time::Duration::from_millis(300));
+
+    // Yenilenen dosyada da nöbet sürmeli.
+    let exe = plant(&dir, "hirsiz.exe");
+    let pid = read_all(&exe, &dir.0.join("gezici"), false);
+    read_all(&exe, &dir.0.join("yerel"), false);
+    let seen = wait_for(&touches, |t| t.len() == 2);
+    assert_eq!(seen.len(), 2, "{seen:?}");
+    assert_eq!(seen[0].proc.pid, pid);
+    assert!(seen[0].secrets.contains("Discord") && seen[1].secrets.contains("Chrome"));
+
+    guard.remove().unwrap();
+    assert!(discord.exists() && chrome.exists(), "gerçek dosyalar silinmemeli");
+}
+
+#[test]
+fn reading_the_bait_list_is_itself_a_trap() {
+    let _one = one_watcher();
+    let dir = Dir::new("liste");
+    let (local, roaming, store) = (dir.0.join("yerel"), dir.0.join("gezici"), dir.store());
+    let touches = Touches::default();
+    let baits = Baits::start(&store, &local, &roaming, BAITS, touches.clone(), || {}).unwrap();
+    read_all(&plant(&dir, "kurnaz.exe"), store.bait_list().parent().unwrap(), false);
+    let seen = wait_for(&touches, |t| !t.is_empty());
+    assert!(seen[0].baits.values().any(|k| *k == BaitKind::List));
+    baits.remove().unwrap();
+}
+
+#[test]
+fn ordinary_programs_cannot_kill_kapan() {
+    let dir = Dir::new("korumali");
+    let exe = plant(&dir, "korumali.exe");
+    let child = Command::new(&exe).args(["--ignored", "--exact", "dummy_protected"]).stdout(Stdio::null()).spawn();
+    let mut p = Dummy(child.unwrap());
+    std::thread::sleep(std::time::Duration::from_millis(700));
+    let me = process::one(p.0.id()).expect("temel bilgisi okunabilmeli");
+    let killed = process::terminate(&ProcRef { pid: me.pid, started: me.started, name: me.name }).is_ok();
+    // Testler yönetici olarak çalışıyorsa (GitHub gibi) sonlandırabilmek doğrudur.
+    assert_eq!(killed, kapan::win::is_admin());
+    assert_eq!(p.0.try_wait().unwrap().is_some(), killed);
+}
+
+/// Uygulama kendi dosyasını yenilerken, o anda bambaşka bir dosyayı bekleyen program suçlanmamalı.
+#[test]
+fn a_bystander_waiting_for_another_file_is_not_blamed() {
+    let _one = one_watcher();
+    let (a, b) = (Dir::new("seyirci1"), Dir::new("seyirci2"));
+    let discord = b.0.join("gezici").join("discord").join("Local State");
+    fs::create_dir_all(discord.parent().unwrap()).unwrap();
+    fs::write(&discord, "{}").unwrap();
+    let blamed = Touches::default();
+    // İlk nöbetçi seyirciyi bekletir; ikincisi bizim yenilediğimiz dosyayı tutar.
+    let slow =
+        Baits::start(&a.store(), &a.0.join("yerel"), &a.0.join("gezici"), BAITS, Touches::default(), || {}).unwrap();
+    let guard =
+        Baits::start(&b.store(), &b.0.join("yerel"), &b.0.join("gezici"), GUARD, blamed.clone(), || {}).unwrap();
+    let exe = plant(&a, "seyirci.exe");
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|s| {
+        s.spawn(|| {
+            for _ in 0..6 {
+                read_all(&exe, &a.0.join("yerel"), false);
+            }
+            done.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let new = discord.with_extension("tmp");
+        while !done.load(std::sync::atomic::Ordering::SeqCst) {
+            fs::write(&new, "x").unwrap();
+            fs::rename(&new, &discord).unwrap();
+        }
+    });
+    drop(guard);
+    slow.remove().unwrap();
+    let blamed = bait::lock(&blamed).clone();
+    assert!(blamed.is_empty(), "{blamed:?}");
 }

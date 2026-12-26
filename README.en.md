@@ -23,6 +23,7 @@ Kapan checks running programs every few seconds. When one behaves like a RAT, it
 | Camera and microphone use | An unknown program using your camera right now |
 | Files that steal accounts | A mod sending your Discord token to a webhook, an `.exe` reading saved browser passwords |
 | Thieves that take the bait | A program opening a fake browser, Discord or wallet file placed by Kapan |
+| Snooping on account files | Another program opening the key file of Discord, Chrome or Firefox |
 | Code added to Discord | Malware placed in Discord's `index.js` that runs every time Discord opens |
 | Remote access programs | AnyDesk, TeamViewer and similar. Not malware, but phone scammers have people install them |
 
@@ -44,12 +45,20 @@ A stealer can encrypt its text to hide, but to steal your accounts it **has to o
 - If you already have a folder with that name, Kapan leaves it alone.
 - The files are removed when you quit Kapan or turn them off in **Settings**.
 
+### Watching real account files
+
+Discord and browsers keep the key to saved tokens and passwords in a known file. A program that steals them from disk has to open it. Kapan watches these files and tells you when an unsigned program other than the app itself opens one. Watched: Discord, Chrome, Edge, Brave, Vivaldi, Yandex, Opera and Firefox.
+
+- Kapan does not read these files; it does not even ask Windows for permission to read them. To find out who opened one, it looks at which file each program waiting to open something has asked for.
+- Tools that take cookies from your browser, such as `yt-dlp`, can cause a warning. If you use one, choose "I trust it".
+- You can turn this off in **Settings**.
+
 ## What it cannot do
 
 - **It does not replace your antivirus.** Keep Windows Defender on.
 - **It cannot catch every RAT.** It can miss kernel malware, malware with a valid signature, and malicious DLLs loaded by a clean program.
 - **It can miss stealers whose text is well encrypted.** "No known signs" does not mean a file is safe. It cannot look inside `.rar` or password-protected archives.
-- **Bait does not catch every thief.** Kapan cannot identify a program running as administrator unless Kapan is too. It does not warn about signed programs. A stealer that only looks at the real Chrome or Discord folder never meets the bait.
+- **Bait and file watching do not catch every thief.** Kapan cannot identify a program running as administrator unless Kapan is too. It does not warn about most signed programs. It cannot see a stealer that takes data from the memory of a running Discord or browser, or from inside it.
 - **It does not block programs from running.** Looking at a new file can take a minute or two; noticing a running program takes a few seconds.
 - **It can be wrong.** Small unsigned programs may look "Suspicious". If you know one, choose "I trust it".
 

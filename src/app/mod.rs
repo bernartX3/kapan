@@ -6,7 +6,7 @@ mod theme;
 mod tray;
 
 use eframe::egui::{self, Align, Layout, RichText, Stroke};
-use engine::{Command, Engine, Outcome, State, lang_of};
+use engine::{Command, Engine, Outcome, State, lang_of, options_of};
 use kapan::model::{Finding, Hive, Level};
 use kapan::text::{self, Lang};
 use kapan::win::autoruns::RUN;
@@ -50,6 +50,10 @@ pub fn run() {
     if !demo && only_instance(if has(TAKE_OVER) { 10_000 } else { 0 }).is_none() {
         wake_other();
         return;
+    }
+    if !demo {
+        // Başarısız olursa koruma yine çalışır, yalnızca kapatılması kolaylaşır.
+        let _ = kapan::win::protect_self();
     }
     let hidden = has(BACKGROUND);
     let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../assets/kapan.png")).unwrap_or_default();
@@ -688,11 +692,11 @@ impl App {
         });
         ui.add_space(8.0);
         card(ui, |ui| {
-            let mut on = !s.config.no_baits;
+            let mut o = options_of(&s.config);
+            let before = o;
+            let free = !self.demo && !s.busy;
             let label = lang.pick("Tuzak dosyalar kullan", "Use bait files");
-            if ui.add_enabled(!self.demo && !s.busy, egui::Checkbox::new(&mut on, label)).changed() {
-                todo.push(Todo::Send(Command::SetBaits(on)));
-            }
+            ui.add_enabled(free, egui::Checkbox::new(&mut o.baits, label));
             ui.label(
                 RichText::new(lang.pick(
                     "Kapan, AppData klasörüne sahte tarayıcı, Discord ve cüzdan dosyaları koyar. Bunları açan programı sana bildirir. Kapan'dan çıkınca silinirler.",
@@ -700,15 +704,28 @@ impl App {
                 ))
                 .color(p.muted),
             );
-            let state = match s.baits {
-                Some(n) => format!("{n} {}", lang.pick("tuzak dosya kurulu.", "bait files in place.")),
-                None if !s.config.no_baits && !s.busy => lang
-                    .pick("Tuzaklar bu bilgisayarda kurulamadı.", "Bait files could not be set up on this computer.")
-                    .into(),
-                None => String::new(),
-            };
-            if !state.is_empty() {
-                ui.label(state);
+            if let Some((n, _)) = s.watching.as_ref().filter(|w| w.0 > 0) {
+                ui.label(format!("{n} {}", lang.pick("tuzak dosya kurulu.", "bait files in place.")));
+            }
+            ui.add_space(6.0);
+            let label =
+                lang.pick("Discord ve tarayıcı hesap dosyalarını izle", "Watch Discord and browser account files");
+            ui.add_enabled(free, egui::Checkbox::new(&mut o.guard, label));
+            ui.label(
+                RichText::new(lang.pick(
+                    "Bu dosyaları başka bir program açarsa haber verir. Kapan içlerini okumaz.",
+                    "Tells you when another program opens these files. Kapan does not read them.",
+                ))
+                .color(p.muted),
+            );
+            if let Some((_, apps)) = s.watching.as_ref().filter(|w| !w.1.is_empty()) {
+                ui.label(format!("{}: {}", lang.pick("İzleniyor", "Watching"), apps.join(", ")));
+            }
+            if s.watching.is_none() && !s.busy && (o.baits || o.guard) {
+                ui.label(lang.pick("Bu bilgisayarda kurulamadı.", "Could not be set up on this computer."));
+            }
+            if o != before {
+                todo.push(Todo::Send(Command::Watch(o)));
             }
         });
         ui.add_space(8.0);

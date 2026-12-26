@@ -24,6 +24,8 @@ pub struct Config {
     pub trusted: Vec<Trusted>,
     /// Kullanıcı tuzak dosyaları kapattı mı?
     pub no_baits: bool,
+    /// Gerçek hesap dosyalarındaki nöbeti kapattı mı?
+    pub no_guard: bool,
 }
 
 /// Bir başlangıç kaydını eski haline döndürmek için gereken her şey.
@@ -139,11 +141,15 @@ impl Store {
 
     /// Diske konmuş tuzakların listesi (bkz. `bait`).
     pub fn baits(&self) -> Vec<Placed> {
-        fs::read(self.root.join("tuzaklar.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+        fs::read(self.bait_list()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    pub fn bait_list(&self) -> PathBuf {
+        self.root.join("tuzaklar.json")
     }
 
     pub fn save_baits(&self, list: &[Placed]) -> io::Result<()> {
-        self.write_json(&self.root.join("tuzaklar.json"), &list)
+        self.write_json(&self.bait_list(), &list)
     }
 
     pub fn scratch(&self, name: &str) -> PathBuf {

@@ -1,7 +1,7 @@
 //! Kuralların üzerinde çalıştığı veri yapıları. Burada Windows çağrısı yoktur.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::net::IpAddr;
 
 #[derive(Debug, Clone, Default)]
@@ -101,14 +101,18 @@ pub enum BaitKind {
     Browser,
     Discord,
     Wallet,
+    /// Kapan'ın kendi tuzak listesi.
+    List,
 }
 
-/// Bir programın Kapan'ın koyduğu tuzak dosyaları açması. Program çoktan kapanmış olabilir.
-#[derive(Debug, Clone)]
+/// Bir programın tuzak dosyaları ya da başka uygulamaların hesap dosyalarını açması. Program çoktan kapanmış olabilir.
+#[derive(Debug, Clone, Default)]
 pub struct Touch {
     pub proc: Proc,
     /// Anahtar: tuzağın bulunduğu klasör.
     pub baits: BTreeMap<String, BaitKind>,
+    /// Gerçek hesap dosyasını açtığı uygulamalar, örn. `Discord`.
+    pub secrets: BTreeSet<String>,
 }
 
 /// Sistemin tek bir andaki fotoğrafı.
@@ -170,6 +174,7 @@ pub enum Reason {
     DiscordInjected,
     InUseBy { process: String },
     TookBait { kinds: Vec<BaitKind>, places: usize },
+    OpenedSecrets { apps: Vec<String> },
     MaybeAMod,
 }
 
@@ -187,6 +192,7 @@ impl Reason {
                 | Reason::KnownStealer { .. }
                 | Reason::DiscordInjected
                 | Reason::TookBait { .. }
+                | Reason::OpenedSecrets { .. }
         )
     }
 }

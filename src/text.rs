@@ -174,6 +174,7 @@ pub fn reason(r: &Reason, lang: Lang) -> String {
                 .map(|k| match k {
                     BaitKind::Browser => lang.pick("tarayıcı", "browser"),
                     BaitKind::Discord => "Discord",
+                    BaitKind::List => lang.pick("Kapan'ın tuzak listesi", "Kapan's bait list"),
                     BaitKind::Wallet => lang.pick("kripto cüzdanı", "crypto wallet"),
                 })
                 .collect();
@@ -183,6 +184,17 @@ pub fn reason(r: &Reason, lang: Lang) -> String {
                     format!("Kapan'ın tuzak olarak koyduğu sahte dosyaları açtı ({names}). Hesap çalanlar böyle yapar")
                 }
                 Lang::En => format!("Opened fake files Kapan placed as bait ({names}). Account stealers do this"),
+            }
+        }
+        Reason::OpenedSecrets { apps } => {
+            let names = apps.join(", ");
+            match lang {
+                Lang::Tr => format!(
+                    "Hesap anahtarlarının durduğu dosyayı açtı: {names}. Bu dosyaya başka programların bakması olağan değildir"
+                ),
+                Lang::En => format!(
+                    "Opened the file that holds account keys: {names}. Other programs do not normally look there"
+                ),
             }
         }
         Reason::MaybeAMod => t(

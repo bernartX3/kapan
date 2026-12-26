@@ -50,6 +50,30 @@ pub fn windows_dir() -> String {
     std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".into()).to_lowercase()
 }
 
+/// Yönetici olmayan programlar Kapan'ı sonlandıramasın, belleğine yazamasın ve bu izni geri
+/// alamasın. Tepsi menüsünden çıkmak ve yönetici olarak kapatmak çalışmaya devam eder.
+pub fn protect_self() -> std::io::Result<()> {
+    use windows::Win32::Foundation::{HLOCAL, LocalFree};
+    use windows::Win32::Security::Authorization::*;
+    use windows::Win32::Security::*;
+    use windows::Win32::System::Threading::GetCurrentProcess;
+    // SY, BA: sistem ve yöneticiler her şeyi; AU: yalnızca temel bilgi ve bitmesini bekleme;
+    // OW: sürecin sahibi olmak ek hak vermesin.
+    let text = wide("D:P(A;;0x1FFFFF;;;SY)(A;;0x1FFFFF;;;BA)(A;;0x101000;;;AU)(A;;0x20000;;;OW)");
+    let mut descriptor = PSECURITY_DESCRIPTOR::default();
+    unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            PCWSTR(text.as_ptr()),
+            SDDL_REVISION_1,
+            &mut descriptor,
+            None,
+        )?;
+        let r = SetKernelObjectSecurity(GetCurrentProcess(), DACL_SECURITY_INFORMATION, descriptor);
+        LocalFree(Some(HLOCAL(descriptor.0)));
+        Ok(r?)
+    }
+}
+
 pub fn is_admin() -> bool {
     unsafe { windows::Win32::UI::Shell::IsUserAnAdmin().as_bool() }
 }

@@ -134,6 +134,13 @@ pub fn weight(r: &Reason) -> u32 {
                 50
             }
         }
+        Reason::OpenedSecrets { apps } => {
+            if apps.len() > 1 {
+                80
+            } else {
+                50
+            }
+        }
         Reason::RemoteTool { .. } | Reason::InUseBy { .. } | Reason::MaybeAMod => 0,
     }
 }
@@ -252,12 +259,18 @@ pub fn target_of(p: &Proc, exists: &dyn Fn(&str) -> bool) -> Option<String> {
     Some(payload(p.path.as_ref()?, &args))
 }
 
+/// Java, Python veya PowerShell gibi başkasının kodunu çalıştıran bir program mı?
+pub fn runs_others_code(path: &str) -> bool {
+    let name = base_name(path).to_lowercase();
+    is_host(&name) || RUNNERS.contains(&name.as_str())
+}
+
 /// Tuzağı açanın bulgu anahtarı ve suçlanan dosyası. Java veya PowerShell gibi başkasının
 /// kodunu çalıştıran programlarda suç dosyada değil, o süreçtedir.
 pub fn touch_subject(p: &Proc, exists: &dyn Fn(&str) -> bool) -> Option<(String, String, bool)> {
     let target = target_of(p, exists)?;
     let lower = target.to_lowercase();
-    let host = is_host(base_name(&lower)) || RUNNERS.contains(&base_name(&lower));
+    let host = runs_others_code(&lower);
     Some((if host { format!("{lower}#{}", p.pid) } else { lower }, target, host))
 }
 
@@ -402,7 +415,8 @@ pub fn evaluate(snap: &Snapshot, exists: &dyn Fn(&str) -> bool) -> Vec<Finding> 
         }
     }
 
-    let mut baits: BTreeMap<String, BTreeMap<&String, BaitKind>> = BTreeMap::new();
+    type Opened<'a> = (BTreeMap<&'a String, BaitKind>, BTreeSet<&'a String>);
+    let mut opened: BTreeMap<String, Opened> = BTreeMap::new();
     for t in &snap.touches {
         let Some((key, target, host)) = touch_subject(&t.proc, exists) else { continue };
         let lower = target.to_lowercase();
@@ -424,12 +438,18 @@ pub fn evaluate(snap: &Snapshot, exists: &dyn Fn(&str) -> bool) -> Vec<Finding> 
         if host && base_name(&lower).starts_with("java") {
             s.add(Reason::MaybeAMod);
         }
-        baits.entry(key).or_default().extend(t.baits.iter().map(|(k, v)| (k, *v)));
+        let o = opened.entry(key).or_default();
+        o.0.extend(t.baits.iter().map(|(k, v)| (k, *v)));
+        o.1.extend(&t.secrets);
     }
-    for (key, places) in baits {
-        let kinds: BTreeSet<BaitKind> = places.values().copied().collect();
-        if let Some(s) = subjects.get_mut(&key) {
+    for (key, (places, apps)) in opened {
+        let Some(s) = subjects.get_mut(&key) else { continue };
+        if !places.is_empty() {
+            let kinds: BTreeSet<BaitKind> = places.values().copied().collect();
             s.add(Reason::TookBait { kinds: kinds.into_iter().collect(), places: places.len() });
+        }
+        if !apps.is_empty() {
+            s.add(Reason::OpenedSecrets { apps: apps.into_iter().cloned().collect() });
         }
     }
 
@@ -586,7 +606,11 @@ mod tests {
 
     fn touched(mut s: Snapshot, pid: u32, places: &[(&str, BaitKind)]) -> Snapshot {
         let proc = s.procs.iter().find(|p| p.pid == pid).unwrap().clone();
-        s.touches.push(Touch { proc, baits: places.iter().map(|(p, k)| (p.to_string(), *k)).collect() });
+        s.touches.push(Touch {
+            proc,
+            baits: places.iter().map(|(p, k)| (p.to_string(), *k)).collect(),
+            ..Default::default()
+        });
         s
     }
     const TWO: &[(&str, BaitKind)] = &[("a", BaitKind::Browser), ("b", BaitKind::Discord)];
@@ -601,6 +625,21 @@ mod tests {
         assert_eq!(f[0].level, Level::Danger);
         assert!(f[0].procs.is_empty(), "kapanmış süreç durdurulmaya çalışılmamalı");
         assert_eq!(f[0].file.as_deref(), Some(r"D:\x\app.exe"));
+    }
+
+    #[test]
+    fn opening_real_account_files() {
+        let open = |apps: &[&str], path: &str, sig| {
+            let mut s = touched(with_proc(snap(), 7, path, sig), 7, &[]);
+            s.touches[0].secrets = apps.iter().map(|a| a.to_string()).collect();
+            eval(&s)
+        };
+        let unsigned = |apps: &[&str]| open(apps, r"D:\x\app.exe", Signature::Unsigned);
+        assert_eq!(unsigned(&["Chrome"])[0].level, Level::Suspicious);
+        assert_eq!(unsigned(&["Chrome", "Discord"])[0].level, Level::Danger);
+        assert!(
+            open(&["Discord"], r"C:\Users\a\AppData\Local\Discord\Discord.exe", trusted("Discord Inc.")).is_empty()
+        );
     }
 
     #[test]

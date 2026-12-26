@@ -3,7 +3,7 @@
 use kapan::model::{Finding, Level};
 use kapan::rules::touch_subject;
 use kapan::text::Lang;
-use kapan::win::bait::{self, Baits, Touches};
+use kapan::win::bait::{self, Baits, Options, Touches};
 use kapan::win::collect::{Collector, exists};
 use kapan::win::files::{self, Checked, Scanner};
 use kapan::win::remedy::{self, Report};
@@ -27,7 +27,7 @@ pub enum Command {
     Restore(Record),
     Delete(Record),
     SetLang(Lang),
-    SetBaits(bool),
+    Watch(Options),
 }
 
 pub enum Outcome {
@@ -45,8 +45,8 @@ pub struct State {
     pub last_scan: Option<Instant>,
     /// İçine bakılmış dosya sayısı; ilk tur sürüyorsa `None`.
     pub files: Option<usize>,
-    /// Nöbet tutulan tuzak dosya sayısı; kapalıysa ya da bu bilgisayarda çalışmıyorsa `None`.
-    pub baits: Option<usize>,
+    /// Kurulu tuzak sayısı ve hesap dosyası izlenen uygulamalar; çalışmıyorsa `None`.
+    pub watching: Option<(usize, Vec<&'static str>)>,
     pub busy: bool,
     pub outcome: Option<Outcome>,
     pub scan_error: Option<String>,
@@ -61,6 +61,10 @@ pub struct Engine {
 
 pub fn lang_of(c: &Config) -> Lang {
     c.lang.unwrap_or(if turkish_ui() { Lang::Tr } else { Lang::En })
+}
+
+pub fn options_of(c: &Config) -> Options {
+    Options { baits: !c.no_baits, guard: !c.no_guard }
 }
 
 fn lock(s: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -115,25 +119,25 @@ struct Watch {
 }
 
 impl Watch {
-    /// Tuzakları ayara göre kurar ya da kaldırır; kurulu tuzak sayısını döndürür.
-    fn apply(&self, store: &Store, on: bool) -> Option<usize> {
+    /// Nöbeti ayara göre baştan kurar.
+    fn apply(&self, store: &Store, config: &Config) -> Option<(usize, Vec<&'static str>)> {
         let mut baits = self.baits.lock().unwrap_or_else(|e| e.into_inner());
-        if !on {
-            if let Some(b) = baits.take() {
-                let _ = b.remove();
-            } else {
-                let _ = bait::clear(store);
-            }
+        if let Some(b) = baits.take() {
+            let _ = b.remove();
+        }
+        let options = options_of(config);
+        if !options.baits {
+            let _ = bait::clear(store);
+        }
+        if !options.baits && !options.guard {
             return None;
         }
-        if baits.is_none() {
-            let folder = |name| std::env::var_os(name).map(PathBuf::from);
-            let (local, roaming) = (folder("LOCALAPPDATA")?, folder("APPDATA")?);
-            let wake = self.wake.clone();
-            let touched = move || drop(wake.send(Command::Scan));
-            *baits = Baits::start(store, &local, &roaming, self.touches.clone(), touched).ok();
-        }
-        baits.as_ref().map(|b| b.count)
+        let folder = |name| std::env::var_os(name).map(PathBuf::from);
+        let (local, roaming) = (folder("LOCALAPPDATA")?, folder("APPDATA")?);
+        let wake = self.wake.clone();
+        let touched = move || drop(wake.send(Command::Scan));
+        *baits = Baits::start(store, &local, &roaming, options, self.touches.clone(), touched).ok();
+        baits.as_ref().map(|b| (b.count, b.guarded.clone()))
     }
 
     /// Kullanıcı kararını verdi; aynı olay yeniden gösterilmesin.
@@ -151,9 +155,9 @@ fn run(
     repaint: &dyn Fn(),
 ) {
     let mut collector = Collector::watching(watch.touches.clone());
-    let on = !lock(state).config.no_baits;
-    let baits = watch.apply(store, on);
-    lock(state).baits = baits;
+    let config = lock(state).config.clone();
+    let watching = watch.apply(store, &config);
+    lock(state).watching = watching;
     Scanner::spawn(collector.contents.clone());
     let mut scanner = Scanner::new(collector.contents.clone());
     let mut announced: HashMap<String, Level> = HashMap::new();
@@ -162,16 +166,16 @@ fn run(
         if let Some(c) = command.take() {
             let mut config = lock(state).config.clone();
             let stopping = if let Command::Stop(f) = &c { Some(f.key.clone()) } else { None };
-            let setting = if let Command::SetBaits(on) = &c { Some(*on) } else { None };
+            let setting = matches!(c, Command::Watch(_));
             let outcome = execute(c, store, &mut config, &mut scanner);
             if let (Some(key), Some(Outcome::Stopped(_, r))) = (stopping, &outcome)
                 && r.ok()
             {
                 watch.forget(&key);
             }
-            if let Some(on) = setting {
-                let baits = watch.apply(store, on);
-                lock(state).baits = baits;
+            if setting {
+                let watching = watch.apply(store, &config);
+                lock(state).watching = watching;
             }
             collector.invalidate();
             let mut s = lock(state);
@@ -252,8 +256,8 @@ fn execute(c: Command, store: &Store, config: &mut Config, scanner: &mut Scanner
             config.lang = Some(l);
             store.save_config(config)
         }
-        Command::SetBaits(on) => {
-            config.no_baits = !on;
+        Command::Watch(o) => {
+            (config.no_baits, config.no_guard) = (!o.baits, !o.guard);
             store.save_config(config)
         }
     };
