@@ -1,0 +1,81 @@
+# Kapan
+
+Bilgisayarını gizlice uzaktan yöneten (RAT) ve hesaplarını çalan (Discord token, tarayıcı şifresi, Minecraft) zararlıları yakalayan, sıradan kullanıcılar için yazılmış açık kaynak bir Windows programı.
+
+[English](README.en.md)
+
+![Kapan penceresi, örnek verilerle](docs/durum.png)
+
+Kapan arka planda birkaç saniyede bir çalışan programlara bakar. RAT gibi davranan birini görürse haber verir ve nedenini düz bir dille anlatır. Sen onaylarsan programı durdurur, açılışta başlamasını engeller ve karantinaya alır.
+
+- **Sormadan dokunmaz.** Hiçbir programı kendiliğinden kapatmaz veya silmez.
+- **Geri alınabilir.** Durdurduğun her şeyi, başlangıç kayıtlarıyla birlikte tek tıkla geri yükleyebilirsin.
+- **İnternete veri göndermez.** Hesap, telemetri veya bulut yoktur.
+
+## Neyi yakalar?
+
+| Davranış | Örnek |
+| --- | --- |
+| Kendini gizleyen programlar | `fatura.pdf.exe`, `AppData` içindeki sahte `svchost.exe`, `scvhost.exe` |
+| Açılışa gizlice yerleşenler | Kayıt defteri, zamanlanmış görev, hizmet, başlangıç klasörü, Winlogon |
+| Sürekli dışarıya bağlı kalanlar | Aynı adresten ayrılmayan veya durmadan yeniden deneyen bilinmeyen program |
+| Windows araçlarının içine saklananlar | İnternete bağlanan `RegAsm.exe`, Word'ün başlattığı PowerShell |
+| Kamera ve mikrofonu kullananlar | O sırada kameranı kullanan, yayıncısı belirsiz program |
+| Hesap çalan dosyalar | Discord token'ını webhook'a yollayan mod, kayıtlı tarayıcı şifrelerini okuyan `.exe` |
+| Discord'a eklenen kod | Discord'un `index.js` dosyasına yerleşip her açılışta çalışan zararlı |
+| Uzaktan erişim programları | AnyDesk, TeamViewer ve benzerleri. Zararlı değildir, ama telefon dolandırıcıları kurdurabilir |
+
+Tek başına masum olabilecek işaretler az puan alır ve ancak birleşince uyarıya dönüşür. Bütün puanlar [`src/rules.rs`](src/rules.rs) dosyasında açıkça yazılıdır.
+
+### Dosyaların içine nasıl bakar?
+
+Jar, zip, exe ve betik dosyalarını **çalıştırmadan** açar. İç içe jar'lara, PyInstaller ile yapılmış exe'lere, ters çevrilerek ya da base64 ile gizlenmiş yazılara da bakar. İndirilenler, Masaüstü, Belgeler, geçici dosyalar ve bilinen Minecraft başlatıcılarının `mods` klasörleri otomatik taranır.
+
+Başka bir dosyayı kontrol etmek için **Dosya kontrol et** düğmesine bas ya da dosyayı pencereye sürükle. Açmadan önce kontrol et.
+
+Kapan, Discord token'ını veya şifrelerini kendisi okumaz; yalnızca bunları okuyan kodu arar.
+
+## Neyi yapamaz?
+
+- **Antivirüsün yerini tutmaz.** Windows Defender açık kalsın; Kapan onunla birlikte çalışır.
+- **Bütün RAT'ları yakalayamaz.** Çekirdeğe yerleşen, geçerli bir imza taşıyan veya temiz bir programın içine DLL olarak giren zararlıları kaçırabilir.
+- **Yazıları iyi şifrelenmiş hırsızları kaçırabilir.** "İz bulunamadı", dosyanın güvenli olduğu anlamına gelmez. `.rar` ve parolalı arşivlerin içine bakamaz.
+- **Çalışmayı engellemez.** Yeni bir dosyaya bakması bir iki dakika, çalışan bir programı fark etmesi birkaç saniye sürebilir.
+- **Yanlış alarm verebilir.** İmzasız küçük programlar "Şüpheli" görünebilir. Tanıyorsan "Güveniyorum" de.
+
+Bir zararlı bulunduysa parolalarını **başka bir cihazdan** değiştir ve Defender ile tam tarama yap: program durdurulmadan önce bilgi çalmış olabilir.
+
+## Kurulum
+
+Windows 10 veya 11 gerekir. Kapan tek bir dosyadır, kurulum istemez. Şimdilik kaynak koddan derleniyor:
+
+1. [Rust](https://rustup.rs)'ı kur (1.95 veya üstü).
+2. Bu klasörde `cargo build --release` çalıştır.
+3. `target\release\kapan.exe` dosyasını aç.
+
+Pencereyi kapatınca koruma sürer. Tamamen kapatmak için saatin yanındaki simgeye sağ tıkla. Bilgisayarla birlikte başlaması için **Ayarlar**'daki kutuyu işaretle.
+
+`kapan.exe --demo` arayüzü uydurma verilerle açar. `kapan-cli.exe` tek seferlik, salt okunur tarama yapar; `kapan-cli.exe mod.jar` yalnızca o dosyaya bakar. `--json` eklenebilir.
+
+## Geliştirme
+
+```
+cargo test
+```
+
+Testler gerçek süreç, dosya ve kayıt defteri kullanır. "Zararlı" rolünü testin yalnızca bekleyen kendi kopyası oynar; gerçek zararlı gerekmez.
+
+| Dosya | Görevi |
+| --- | --- |
+| `src/rules.rs` | Tespit kuralları ve puanlar. Windows çağrısı yoktur |
+| `src/content.rs` | Dosya içi analiz: jar, zip, exe ve betiklerde aranan izler |
+| `src/win/` | Sistemi okuyan kod. Değişiklik yapan tek dosya `remedy.rs` |
+| `src/app/` | Pencere, bildirimler ve arka plan taraması |
+
+Yeni bir kural eklerken iki test yaz: yakalaması gereken durum ve rahat bırakması gereken en benzer masum durum. Depoya zararlı yazılım örneği **ekleme**.
+
+Güvenlik açığı bildirmek için [SECURITY.md](SECURITY.md) dosyasına bak.
+
+## Lisans
+
+[MIT](LICENSE)

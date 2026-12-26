@@ -1,0 +1,302 @@
+//! Gerçek süreç, dosya ve kayıt defteriyle uçtan uca testler. "Zararlı" rolünü bu test
+//! programının kendi kopyası oynar: yalnızca bekler. Her test kendi geçici klasöründe çalışır.
+#![cfg(windows)]
+
+use kapan::model::*;
+use kapan::win::collect::Collector;
+use kapan::win::files::{DISCORD_CORE, Scanner, holders};
+use kapan::win::reg::{Key, Raw};
+use kapan::win::remedy::{neutralise, restore};
+use kapan::win::store::{Config, Store, Trusted, sha256_file, trust_id};
+use kapan::win::{autoruns, long_path, process, sign};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+
+/// Kendini temizleyen geçici klasör.
+struct Dir(PathBuf);
+impl Dir {
+    fn new(name: &str) -> Dir {
+        let p = std::env::temp_dir().join(format!("kapan-test-{}-{name}", std::process::id()));
+        fs::create_dir_all(&p).unwrap();
+        Dir(long_path(&p))
+    }
+    fn store(&self) -> Store {
+        Store::open(self.0.join("kasa")).unwrap()
+    }
+}
+impl Drop for Dir {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+/// Test bitince (başarısız olsa bile) kapanan süreç.
+struct Dummy(Child);
+impl Drop for Dummy {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+#[test]
+#[ignore = "yalnızca diğer testlerin başlattığı zararsız kopyada çalışır"]
+fn dummy_sleep() {
+    std::thread::sleep(std::time::Duration::from_secs(60));
+}
+
+fn plant(dir: &Dir, name: &str) -> PathBuf {
+    let p = dir.0.join(name);
+    fs::copy(std::env::current_exe().unwrap(), &p).unwrap();
+    p
+}
+
+fn launch(p: &Path) -> Dummy {
+    let c = Command::new(p).args(["--ignored", "--exact", "dummy_sleep"]).stdout(Stdio::null()).spawn();
+    Dummy(c.unwrap())
+}
+
+fn find(p: &Path) -> Option<Finding> {
+    let path = p.to_string_lossy().to_lowercase();
+    Collector::default().scan(&Config::default()).unwrap().into_iter().find(|f| f.key == path)
+}
+
+fn finding(file: Option<&Path>, autoruns: Vec<Autorun>) -> Finding {
+    Finding {
+        key: "test".into(),
+        name: "test".into(),
+        file: file.map(|p| p.to_string_lossy().into()),
+        publisher: None,
+        procs: vec![],
+        autoruns,
+        reasons: vec![],
+        score: 100,
+        level: Level::Danger,
+    }
+}
+
+#[test]
+fn detects_stops_quarantines_and_restores() {
+    let dir = Dir::new("tam");
+    let exe = plant(&dir, "fatura.pdf.exe");
+    let hash = sha256_file(&exe).unwrap();
+    let (mut a, mut b) = (launch(&exe), launch(&exe));
+
+    let mut f = find(&exe).expect("sahte fatura bulunmalı");
+    assert_eq!(f.level, Level::Danger);
+    assert_eq!(f.procs.len(), 2);
+
+    let subkey = format!(r"Software\KapanTest{}", std::process::id());
+    let raw = Raw::from_text(&format!("\"{}\"", exe.display()));
+    Key::create(Hive::CurrentUser, &subkey).unwrap().set("fatura", &raw).unwrap();
+    f.autoruns = autoruns::run_key(Hive::CurrentUser, &subkey, false);
+    assert_eq!(f.autoruns.len(), 1);
+
+    let store = dir.store();
+    let report = neutralise(&f, &store);
+    assert!(report.ok(), "{report:?}");
+    assert!(a.0.try_wait().unwrap().is_some() && b.0.try_wait().unwrap().is_some(), "ikisi de durmalı");
+    assert!(!exe.exists());
+    assert!(autoruns::run_key(Hive::CurrentUser, &subkey, false).is_empty());
+
+    let records = store.records();
+    assert_eq!(records.len(), 1);
+    let blob = fs::read(dir.0.join("kasa/karantina").join(&records[0].file.as_ref().unwrap().blob)).unwrap();
+    assert_ne!(&blob[..2], b"MZ", "kasadaki kopya çalıştırılabilir olmamalı");
+
+    let report = restore(&records[0], &store);
+    let value = Key::open(Hive::CurrentUser, &subkey, false).unwrap().get("fatura");
+    Command::new("reg").args(["delete", &format!(r"HKCU\{subkey}"), "/f"]).output().unwrap();
+    assert!(report.ok(), "{report:?}");
+    assert_eq!(sha256_file(&exe).unwrap(), hash);
+    assert_eq!(value.unwrap(), raw);
+    assert!(store.records().is_empty());
+    assert_eq!(fs::read_dir(dir.0.join("kasa/karantina")).unwrap().count(), 0, "kasada artık kalmamalı");
+}
+
+#[test]
+fn trusting_a_file_silences_it_until_it_changes() {
+    let dir = Dir::new("guven");
+    let exe = plant(&dir, "svchost.exe");
+    let p = launch(&exe);
+    let f = find(&exe).expect("sahte svchost bulunmalı");
+    let config = Config { trusted: vec![Trusted { id: trust_id(&f), name: f.name.clone() }], ..Default::default() };
+    assert!(!Collector::default().scan(&config).unwrap().iter().any(|x| x.key == f.key));
+    drop(p);
+    let mut bytes = fs::read(&exe).unwrap();
+    bytes.push(0);
+    fs::write(&exe, bytes).unwrap();
+    assert_ne!(trust_id(&f), config.trusted[0].id);
+}
+
+#[test]
+fn never_touches_windows_files() {
+    let dir = Dir::new("korunan");
+    let windows = std::env::var("SystemRoot").unwrap();
+    let direct = PathBuf::from(&windows).join(r"System32\notepad.exe");
+    let sneaky = PathBuf::from(&windows).join(r"..\Windows\System32\notepad.exe");
+    for p in [direct, sneaky, std::env::current_exe().unwrap()] {
+        let r = neutralise(&finding(Some(&p), vec![]), &dir.store());
+        assert!(!r.ok(), "{}", p.display());
+        assert!(p.exists());
+    }
+    assert!(dir.store().records().is_empty());
+}
+
+#[test]
+fn reused_pid_is_not_killed() {
+    let dir = Dir::new("pid");
+    let mut p = launch(&plant(&dir, "masum.exe"));
+    let wrong = ProcRef { pid: p.0.id(), started: 1, name: "masum.exe".into() };
+    process::terminate(&wrong).unwrap();
+    assert!(p.0.try_wait().unwrap().is_none(), "başka sürece ait PID sonlandırılmamalı");
+}
+
+#[test]
+fn restore_never_overwrites() {
+    let dir = Dir::new("uzerine");
+    let file = dir.0.join("a.vbs");
+    fs::write(&file, "ilk").unwrap();
+    let store = dir.store();
+    assert!(neutralise(&finding(Some(&file), vec![]), &store).ok());
+    fs::write(&file, "yeni").unwrap();
+    assert!(!restore(&store.records()[0], &store).ok());
+    assert_eq!(fs::read_to_string(&file).unwrap(), "yeni");
+    fs::remove_file(&file).unwrap();
+    assert!(restore(&store.records()[0], &store).ok(), "engel kalkınca yeniden denenebilmeli");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "ilk");
+}
+
+#[test]
+fn startup_shortcut_round_trip() {
+    let dir = Dir::new("kisayol");
+    let link = dir.0.join("x.lnk");
+    fs::write(&link, "kısayol").unwrap();
+    let a = Autorun {
+        kind: AutorunKind::StartupFile { path: link.to_string_lossy().into() },
+        label: "x".into(),
+        command: String::new(),
+    };
+    let store = dir.store();
+    assert!(neutralise(&finding(None, vec![a]), &store).ok());
+    assert!(!link.exists());
+    assert!(restore(&store.records()[0], &store).ok());
+    assert_eq!(fs::read_to_string(&link).unwrap(), "kısayol");
+}
+
+#[test]
+fn damaged_quarantine_copy_is_not_restored() {
+    let dir = Dir::new("bozuk");
+    let file = dir.0.join("a.js");
+    fs::write(&file, "icerik").unwrap();
+    let store = dir.store();
+    assert!(neutralise(&finding(Some(&file), vec![]), &store).ok());
+    let r = store.records().remove(0);
+    fs::write(dir.0.join("kasa/karantina").join(&r.file.as_ref().unwrap().blob), "bozuk").unwrap();
+    assert!(!restore(&r, &store).ok());
+    assert!(!file.exists());
+}
+
+#[test]
+fn signatures() {
+    let dir = Dir::new("imza");
+    let windows = PathBuf::from(std::env::var("SystemRoot").unwrap());
+    let check = |p: &Path| sign::check(&p.to_string_lossy());
+    let microsoft = |s: Signature| matches!(s, Signature::Trusted { publisher } if publisher.starts_with("Microsoft"));
+    assert!(microsoft(check(&windows.join("explorer.exe"))), "dosya içi imza");
+    assert!(microsoft(check(&windows.join(r"System32\ping.exe"))), "katalog imzası");
+    assert_eq!(check(&std::env::current_exe().unwrap()), Signature::Unsigned);
+    assert_eq!(check(&dir.0.join("yok.exe")), Signature::Unknown);
+
+    let mut bytes = fs::read(windows.join("explorer.exe")).unwrap();
+    let middle = bytes.len() / 2;
+    bytes[middle] ^= 0xff;
+    let fake = dir.0.join("degistirilmis.exe");
+    fs::write(&fake, bytes).unwrap();
+    assert_eq!(check(&fake), Signature::Tampered);
+}
+
+#[test]
+fn sees_own_process_and_connection() {
+    let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = server.local_addr().unwrap().port();
+    let _client = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let me = std::process::id();
+    assert!(process::connections().iter().any(|c| c.pid == me && c.port == port && c.established));
+    let p = process::list().unwrap().into_iter().find(|p| p.pid == me).unwrap();
+    assert!(p.started > 0 && p.cmdline.is_some());
+    assert_eq!(p.path.unwrap().to_lowercase(), std::env::current_exe().unwrap().to_string_lossy().to_lowercase());
+}
+
+/// Hesap çalan bir betiğin izlerini taşıyan, hiçbir şey yapmayan metin.
+const STEALER_TEXT: &str = r"# discord\Local Storage\leveldb https://discord.com/api/webhooks/1/x";
+
+/// Yalnızca `dir` içine bakar; bilgisayarın geri kalanındaki dosyaları okumaz.
+fn check(dir: &Path) -> Vec<Finding> {
+    let mut c = Collector::default();
+    Scanner::new(c.contents.clone()).check(dir);
+    let dir = dir.to_string_lossy().to_lowercase();
+    c.scan(&Config::default()).unwrap().into_iter().filter(|f| f.key.starts_with(&dir)).collect()
+}
+
+#[test]
+fn stealer_file_is_found_quarantined_and_restored() {
+    let dir = Dir::new("calan");
+    let sub = dir.0.join("mods");
+    fs::create_dir(&sub).unwrap();
+    let (bad, good) = (sub.join("hile.py"), sub.join("temiz.py"));
+    fs::write(&bad, STEALER_TEXT).unwrap();
+    fs::write(&good, "print('merhaba')").unwrap();
+
+    let found = check(&sub);
+    assert_eq!(found.len(), 1);
+    assert_eq!(found[0].level, Level::Danger);
+    let store = dir.store();
+    assert!(neutralise(&found[0], &store).ok());
+    assert!(!bad.exists() && good.exists());
+    assert!(check(&sub).is_empty());
+    assert!(restore(&store.records()[0], &store).ok());
+    assert_eq!(fs::read_to_string(&bad).unwrap(), STEALER_TEXT);
+}
+
+#[test]
+fn injected_discord_file_is_repaired() {
+    let dir = Dir::new("discord");
+    let core = dir.0.join("discord_desktop_core");
+    fs::create_dir(&core).unwrap();
+    let index = core.join("index.js");
+    let injected = format!("{DISCORD_CORE}\nrequire('https').get('https://ornek.test')");
+    fs::write(&index, &injected).unwrap();
+
+    let found = check(&core);
+    assert_eq!(found[0].reasons, vec![Reason::DiscordInjected]);
+    let store = dir.store();
+    assert!(neutralise(&found[0], &store).ok());
+    assert_eq!(fs::read_to_string(&index).unwrap(), DISCORD_CORE, "Discord açılabilir kalmalı");
+    assert!(check(&core).is_empty());
+    assert!(restore(&store.records()[0], &store).ok());
+    assert_eq!(fs::read_to_string(&index).unwrap(), injected);
+}
+
+#[test]
+fn finds_who_holds_a_file() {
+    let dir = Dir::new("tutan");
+    let p = dir.0.join("mod.jar");
+    fs::write(&p, "x").unwrap();
+    let path = p.to_string_lossy();
+    assert!(!holders(&path).contains(&std::process::id()));
+    let _open = fs::File::open(&p).unwrap();
+    assert!(holders(&path).contains(&std::process::id()));
+}
+
+#[test]
+fn shortened_paths_are_expanded() {
+    let long = PathBuf::from(std::env::var("ProgramFiles").unwrap());
+    let short = PathBuf::from(r"C:\PROGRA~1");
+    // 8.3 adlar bazı disklerde kapalıdır.
+    if short.exists() && long.starts_with("C:") {
+        assert_eq!(long_path(&short), long);
+    }
+    assert_eq!(long_path(Path::new(r"C:\yok\boyle")), PathBuf::from(r"C:\yok\boyle"));
+}
