@@ -45,13 +45,12 @@ Kapan, Discord token'ını veya şifrelerini kendisi okumaz; yalnızca bunları 
 
 Bir zararlı bulunduysa parolalarını **başka bir cihazdan** değiştir ve Defender ile tam tarama yap: program durdurulmadan önce bilgi çalmış olabilir.
 
-## Kurulum
+## İndir
 
-Windows 10 veya 11 gerekir. Kapan tek bir dosyadır, kurulum istemez. Şimdilik kaynak koddan derleniyor:
+1. **[kapan.exe](https://github.com/bernartX3/kapan/releases/latest/download/kapan.exe)** dosyasını indir.
+2. Aç. Kurulum gerekmez. Windows 10 veya 11 (64 bit) yeterlidir.
 
-1. [Rust](https://rustup.rs)'ı kur (1.95 veya üstü).
-2. Bu klasörde `cargo build --release` çalıştır.
-3. `target\release\kapan.exe` dosyasını aç.
+Kapan ücretli bir sertifikayla imzalı değil, bu yüzden Windows uyarı gösterebilir. Dosyayı yukarıdaki bağlantıdan indirdiysen "Ek bilgi" → "Yine de çalıştır" ile açabilirsin. Bütün sürümler ve SHA-256 özetleri [Releases](https://github.com/bernartX3/kapan/releases) sayfasındadır.
 
 Pencereyi kapatınca koruma sürer. Tamamen kapatmak için saatin yanındaki simgeye sağ tıkla. Bilgisayarla birlikte başlaması için **Ayarlar**'daki kutuyu işaretle.
 
@@ -59,8 +58,11 @@ Pencereyi kapatınca koruma sürer. Tamamen kapatmak için saatin yanındaki sim
 
 ## Geliştirme
 
+[Rust](https://rustup.rs) 1.95 veya üstü gerekir.
+
 ```
 cargo test
+cargo build --release
 ```
 
 Testler gerçek süreç, dosya ve kayıt defteri kullanır. "Zararlı" rolünü testin yalnızca bekleyen kendi kopyası oynar; gerçek zararlı gerekmez.

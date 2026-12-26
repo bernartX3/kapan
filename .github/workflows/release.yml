@@ -1,0 +1,36 @@
+name: Release
+
+# v0.1.0 gibi bir etiket gönderilince testleri çalıştırır, derler ve yayımlar.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Etiket ile sürüm numarası aynı mı?
+        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - run: rustup update stable --no-self-update
+        shell: pwsh
+      - run: cargo test --locked
+        shell: pwsh
+      - run: cargo build --locked --release
+        shell: pwsh
+      - name: Yayımla
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir dist
+          cp target/release/kapan.exe target/release/kapan-cli.exe dist/
+          (cd dist && sha256sum --text kapan.exe kapan-cli.exe | tee SHA256SUMS.txt)
+          gh release create "$GITHUB_REF_NAME" dist/* --verify-tag \
+            --title "Kapan ${GITHUB_REF_NAME#v}" \
+            --notes-file ".github/releases/$GITHUB_REF_NAME.md"

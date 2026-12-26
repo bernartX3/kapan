@@ -45,13 +45,12 @@ Kapan never reads your Discord token or passwords itself; it only looks for code
 
 If something was found, change your passwords **from another device** and run a full Defender scan: the program may have stolen data before it was stopped.
 
-## Install
+## Download
 
-Requires Windows 10 or 11. Kapan is a single file with no installer. For now, build it from source:
+1. Download **[kapan.exe](https://github.com/bernartX3/kapan/releases/latest/download/kapan.exe)**.
+2. Open it. There is no installer. Windows 10 or 11 (64-bit) is enough.
 
-1. Install [Rust](https://rustup.rs) (1.95 or later).
-2. Run `cargo build --release` in this folder.
-3. Open `target\release\kapan.exe`.
+Kapan is not signed with a paid certificate, so Windows may show a warning. If you downloaded it from the link above, choose "More info" → "Run anyway". All versions and their SHA-256 hashes are on the [Releases](https://github.com/bernartX3/kapan/releases) page.
 
 Closing the window keeps protection on. To turn it off, right-click the icon next to the clock. The language is under **Settings**.
 
@@ -59,7 +58,7 @@ Closing the window keeps protection on. To turn it off, right-click the icon nex
 
 ## Development
 
-Run `cargo test`. The tests use real processes, files and registry keys; the "malware" is a copy of the test program that only sleeps.
+You need [Rust](https://rustup.rs) 1.95 or later. Run `cargo test` to test and `cargo build --release` to build. The tests use real processes, files and registry keys; the "malware" is a copy of the test program that only sleeps.
 
 `src/rules.rs` holds the detection rules and makes no Windows calls. `src/content.rs` holds the signs searched for inside files. `src/win/` reads the system, and `remedy.rs` is the only file there that changes anything. `src/app/` is the interface.
 
