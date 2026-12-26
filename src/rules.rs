@@ -4,9 +4,9 @@
 //! puanlıdır ve ancak bir araya gelince eşiği aşar. Masum açıklaması neredeyse
 //! olmayanlar (sahte svchost.exe, fatura.pdf.exe) tek başına yeter.
 
-use crate::cmdline::{base_name, decode_powershell, extension, payload, split, with_exe};
+use crate::cmdline::{base_name, decode_powershell, extension, is_host, payload, split, with_exe};
 use crate::model::*;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::IpAddr;
 
 pub const SUSPICIOUS: u32 = 40;
@@ -67,6 +67,9 @@ const HOLLOW_TARGETS: &[&str] = &[
     "charmap.exe",
 ];
 
+/// Başkasının kodunu çalıştıran, kendisi imzalı olan diğer programlar.
+const RUNNERS: &[&str] = &["node.exe", "bun.exe", "deno.exe", "electron.exe", "autohotkey64.exe", "autohotkey32.exe"];
+
 const OFFICE: &[&str] = &["winword.exe", "excel.exe", "powerpnt.exe", "outlook.exe", "onenote.exe", "mspub.exe"];
 const SHELLS: &[&str] = &["powershell.exe", "pwsh.exe", "cmd.exe", "wscript.exe", "cscript.exe", "mshta.exe"];
 
@@ -123,7 +126,15 @@ pub fn weight(r: &Reason) -> u32 {
         Reason::StealsChatApps => 20,
         Reason::ReadsGameSession => 15,
         Reason::TakesScreenshots => 5,
-        Reason::RemoteTool { .. } | Reason::InUseBy { .. } => 0,
+        // İki ayrı programın verisini arayan artık rastlantıyla açıklanamaz.
+        Reason::TookBait { places, .. } => {
+            if *places > 1 {
+                80
+            } else {
+                50
+            }
+        }
+        Reason::RemoteTool { .. } | Reason::InUseBy { .. } | Reason::MaybeAMod => 0,
     }
 }
 
@@ -241,6 +252,15 @@ pub fn target_of(p: &Proc, exists: &dyn Fn(&str) -> bool) -> Option<String> {
     Some(payload(p.path.as_ref()?, &args))
 }
 
+/// Tuzağı açanın bulgu anahtarı ve suçlanan dosyası. Java veya PowerShell gibi başkasının
+/// kodunu çalıştıran programlarda suç dosyada değil, o süreçtedir.
+pub fn touch_subject(p: &Proc, exists: &dyn Fn(&str) -> bool) -> Option<(String, String, bool)> {
+    let target = target_of(p, exists)?;
+    let lower = target.to_lowercase();
+    let host = is_host(base_name(&lower)) || RUNNERS.contains(&base_name(&lower));
+    Some((if host { format!("{lower}#{}", p.pid) } else { lower }, target, host))
+}
+
 /// İmzası ve özellikleri okunması gereken dosyalar (Windows'un kendi dosyaları hariç).
 pub fn files_to_inspect(snap: &Snapshot, exists: &dyn Fn(&str) -> bool) -> BTreeMap<String, String> {
     let windows = format!(r"{}\", snap.windows_dir);
@@ -252,6 +272,7 @@ pub fn files_to_inspect(snap: &Snapshot, exists: &dyn Fn(&str) -> bool) -> BTree
     procs
         .chain(autoruns)
         .chain(snap.contents.keys().cloned())
+        .chain(snap.touches.iter().filter_map(|t| target_of(&t.proc, exists)))
         .map(|p| (p.to_lowercase(), p))
         .filter(|(l, _)| l.contains('\\') && (!l.starts_with(&windows) || in_temp(l)))
         .collect()
@@ -378,6 +399,37 @@ pub fn evaluate(snap: &Snapshot, exists: &dyn Fn(&str) -> bool) -> Vec<Finding> 
                 s.add(Reason::InUseBy { process: p.name.clone() });
                 s.procs.push(ProcRef { pid: p.pid, started: p.started, name: p.name.clone() });
             }
+        }
+    }
+
+    let mut baits: BTreeMap<String, BTreeMap<&String, BaitKind>> = BTreeMap::new();
+    for t in &snap.touches {
+        let Some((key, target, host)) = touch_subject(&t.proc, exists) else { continue };
+        let lower = target.to_lowercase();
+        let signature = snap.files.get(&lower).map(|f| &f.signature);
+        // Arama, yedekleme ve antivirüs programları her dosyaya bakabilir.
+        if !host && (system_file(&lower) || matches!(signature, Some(Signature::Trusted { .. }))) {
+            continue;
+        }
+        let s = subjects.entry(key.clone()).or_default();
+        if s.name.is_empty() {
+            s.name = base_name(&target).to_string();
+            s.file = (!host).then_some(target);
+        }
+        let p = &t.proc;
+        let alive = by_pid.get(&p.pid).is_some_and(|q| q.started == p.started);
+        if alive && !s.procs.iter().any(|q| q.pid == p.pid) {
+            s.procs.push(ProcRef { pid: p.pid, started: p.started, name: p.name.clone() });
+        }
+        if host && base_name(&lower).starts_with("java") {
+            s.add(Reason::MaybeAMod);
+        }
+        baits.entry(key).or_default().extend(t.baits.iter().map(|(k, v)| (k, *v)));
+    }
+    for (key, places) in baits {
+        let kinds: BTreeSet<BaitKind> = places.values().copied().collect();
+        if let Some(s) = subjects.get_mut(&key) {
+            s.add(Reason::TookBait { kinds: kinds.into_iter().collect(), places: places.len() });
         }
     }
 
@@ -531,6 +583,58 @@ mod tests {
     }
 
     // --- Yakalanması gerekenler ---
+
+    fn touched(mut s: Snapshot, pid: u32, places: &[(&str, BaitKind)]) -> Snapshot {
+        let proc = s.procs.iter().find(|p| p.pid == pid).unwrap().clone();
+        s.touches.push(Touch { proc, baits: places.iter().map(|(p, k)| (p.to_string(), *k)).collect() });
+        s
+    }
+    const TWO: &[(&str, BaitKind)] = &[("a", BaitKind::Browser), ("b", BaitKind::Discord)];
+
+    #[test]
+    fn opening_bait_is_reported_even_after_exit() {
+        let one = touched(with_proc(snap(), 7, r"D:\x\app.exe", Signature::Unsigned), 7, &TWO[..1]);
+        assert_eq!(level(&one), Some(Level::Suspicious));
+        let mut two = touched(with_proc(snap(), 7, r"D:\x\app.exe", Signature::Unsigned), 7, TWO);
+        two.procs.clear();
+        let f = eval(&two);
+        assert_eq!(f[0].level, Level::Danger);
+        assert!(f[0].procs.is_empty(), "kapanmış süreç durdurulmaya çalışılmamalı");
+        assert_eq!(f[0].file.as_deref(), Some(r"D:\x\app.exe"));
+    }
+
+    #[test]
+    fn two_runs_of_one_thief_add_up() {
+        let mut s = with_proc(with_proc(snap(), 7, APP, Signature::Unsigned), 8, APP, Signature::Unsigned);
+        s = touched(touched(s, 7, &TWO[..1]), 8, &TWO[1..]);
+        let f = eval(&s);
+        assert_eq!(f.len(), 1);
+        let kinds = vec![BaitKind::Browser, BaitKind::Discord];
+        assert!(f[0].reasons.contains(&Reason::TookBait { kinds, places: 2 }));
+    }
+
+    #[test]
+    fn bait_opened_by_a_mod_blames_the_process_not_java() {
+        let java = r"C:\Program Files\Java\bin\javaw.exe";
+        let f = eval(&touched(with_proc(snap(), 7, java, trusted("Oracle")), 7, TWO));
+        assert_eq!(f.len(), 1);
+        assert_eq!((f[0].level, &f[0].file, f[0].procs[0].pid), (Level::Danger, &None, 7));
+        assert!(f[0].reasons.contains(&Reason::MaybeAMod));
+        let node = r"C:\Program Files\nodejs\node.exe";
+        assert_eq!(eval(&touched(with_proc(snap(), 7, node, trusted("OpenJS Foundation")), 7, TWO)).len(), 1);
+        let shell = r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe";
+        let f = eval(&touched(with_proc(snap(), 7, shell, trusted("Microsoft Windows")), 7, TWO));
+        assert_eq!((f.len(), f[0].procs.len(), &f[0].file), (1, 1, &None));
+    }
+
+    #[test]
+    fn signed_and_windows_programs_may_look_anywhere() {
+        let backup = with_proc(snap(), 7, r"C:\Program Files\Yedek\y.exe", trusted("Yedek Ltd"));
+        assert!(eval(&touched(backup, 7, TWO)).is_empty());
+        let mut s = with_proc(snap(), 7, r"C:\Windows\System32\SearchProtocolHost.exe", Signature::Unknown);
+        s.files.clear();
+        assert!(eval(&touched(s, 7, TWO)).is_empty());
+    }
 
     #[test]
     fn fake_svchost_is_danger() {

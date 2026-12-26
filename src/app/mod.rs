@@ -299,6 +299,7 @@ impl eframe::App for App {
     }
 
     fn on_exit(&mut self, _: Option<&eframe::glow::Context>) {
+        self.engine.close();
         if let Some(t) = self.tray {
             t.remove();
         }
@@ -683,6 +684,31 @@ impl App {
             if ui.add_enabled(!self.demo, egui::Checkbox::new(&mut on, label)).changed() {
                 let _ = set_autostart(on);
                 self.autostart = autostart_on();
+            }
+        });
+        ui.add_space(8.0);
+        card(ui, |ui| {
+            let mut on = !s.config.no_baits;
+            let label = lang.pick("Tuzak dosyalar kullan", "Use bait files");
+            if ui.add_enabled(!self.demo && !s.busy, egui::Checkbox::new(&mut on, label)).changed() {
+                todo.push(Todo::Send(Command::SetBaits(on)));
+            }
+            ui.label(
+                RichText::new(lang.pick(
+                    "Kapan, AppData klasörüne sahte tarayıcı, Discord ve cüzdan dosyaları koyar. Bunları açan programı sana bildirir. Kapan'dan çıkınca silinirler.",
+                    "Kapan places fake browser, Discord and wallet files in your AppData folder and tells you which program opens them. They are removed when you quit Kapan.",
+                ))
+                .color(p.muted),
+            );
+            let state = match s.baits {
+                Some(n) => format!("{n} {}", lang.pick("tuzak dosya kurulu.", "bait files in place.")),
+                None if !s.config.no_baits && !s.busy => lang
+                    .pick("Tuzaklar bu bilgisayarda kurulamadı.", "Bait files could not be set up on this computer.")
+                    .into(),
+                None => String::new(),
+            };
+            if !state.is_empty() {
+                ui.label(state);
             }
         });
         ui.add_space(8.0);

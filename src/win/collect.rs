@@ -1,5 +1,6 @@
 //! Sistemin salt okunur fotoğrafını çeker ve kuralları uygular.
 
+use super::bait::{self, Touches};
 use super::files::{self, Shared};
 use super::store::{Config, sha256_file, trust_id_with};
 use super::{autoruns, process, sign, windows_dir};
@@ -20,6 +21,8 @@ pub struct Collector {
     hashes: HashMap<String, (u64, u64, String)>,
     /// Dosya tarayıcısıyla paylaşılır.
     pub contents: Shared,
+    /// Tuzak dosyaları açanlar; tuzak nöbetçisiyle paylaşılır.
+    pub touches: Touches,
     slow: Option<(Instant, Vec<Autorun>)>,
     tracker: Tracker,
     started: Instant,
@@ -31,6 +34,7 @@ impl Default for Collector {
             signatures: HashMap::new(),
             hashes: HashMap::new(),
             contents: Shared::default(),
+            touches: Touches::default(),
             slow: None,
             tracker: Tracker::default(),
             started: Instant::now(),
@@ -43,6 +47,10 @@ pub fn exists(p: &str) -> bool {
 }
 
 impl Collector {
+    pub fn watching(touches: Touches) -> Collector {
+        Collector { touches, ..Default::default() }
+    }
+
     /// Müdahaleden sonra başlangıç kayıtlarının yeniden okunmasını sağlar.
     pub fn invalidate(&mut self) {
         self.slow = None;
@@ -55,6 +63,7 @@ impl Collector {
             conns: process::connections(),
             autoruns: autoruns::quick(),
             captures: autoruns::captures(),
+            touches: bait::lock(&self.touches).clone(),
             ..Default::default()
         };
         if self.slow.as_ref().is_none_or(|(at, _)| at.elapsed() >= SLOW_EVERY) {

@@ -57,7 +57,7 @@ pub fn split(cmd: &str, exists: &dyn Fn(&str) -> bool) -> (String, Vec<String>) 
 }
 
 /// Başka bir dosyayı çalıştırmak için kullanılan aracılar.
-fn is_host(name: &str) -> bool {
+pub fn is_host(name: &str) -> bool {
     matches!(
         name,
         "rundll32.exe"

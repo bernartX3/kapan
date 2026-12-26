@@ -83,6 +83,7 @@ pub fn state() -> State {
         findings: vec![stealer, danger, suspicious, notice],
         records: vec![record],
         files: Some(1284),
+        baits: Some(13),
         last_scan: Some(Instant::now()),
         ..Default::default()
     }

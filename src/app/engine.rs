@@ -1,8 +1,10 @@
 //! Arka plan iş parçacığı: düzenli tarar, kullanıcının istediği işlemleri yapar.
 
 use kapan::model::{Finding, Level};
+use kapan::rules::touch_subject;
 use kapan::text::Lang;
-use kapan::win::collect::Collector;
+use kapan::win::bait::{self, Baits, Touches};
+use kapan::win::collect::{Collector, exists};
 use kapan::win::files::{self, Checked, Scanner};
 use kapan::win::remedy::{self, Report};
 use kapan::win::store::{Config, Record, Store, Trusted, trust_id};
@@ -25,6 +27,7 @@ pub enum Command {
     Restore(Record),
     Delete(Record),
     SetLang(Lang),
+    SetBaits(bool),
 }
 
 pub enum Outcome {
@@ -42,6 +45,8 @@ pub struct State {
     pub last_scan: Option<Instant>,
     /// İçine bakılmış dosya sayısı; ilk tur sürüyorsa `None`.
     pub files: Option<usize>,
+    /// Nöbet tutulan tuzak dosya sayısı; kapalıysa ya da bu bilgisayarda çalışmıyorsa `None`.
+    pub baits: Option<usize>,
     pub busy: bool,
     pub outcome: Option<Outcome>,
     pub scan_error: Option<String>,
@@ -51,6 +56,7 @@ pub struct State {
 pub struct Engine {
     state: Arc<Mutex<State>>,
     send: Sender<Command>,
+    baits: Arc<Mutex<Option<Baits>>>,
 }
 
 pub fn lang_of(c: &Config) -> Lang {
@@ -72,17 +78,27 @@ impl Engine {
         let state = State { config: store.config(), records: store.records(), busy: true, ..Default::default() };
         let state = Arc::new(Mutex::new(state));
         let shared = state.clone();
-        std::thread::spawn(move || run(&store, &shared, &receive, &notify, &repaint));
-        Engine { state, send }
+        let baits = Arc::default();
+        let watch = Watch { baits: Arc::clone(&baits), touches: Touches::default(), wake: send.clone() };
+        std::thread::spawn(move || run(&store, &shared, &receive, &watch, &notify, &repaint));
+        Engine { state, send, baits }
     }
 
     /// Hiçbir şeyi taramayan, yalnızca verilen durumu gösteren sahte motor (`--demo`).
     pub fn fixed(state: State) -> Engine {
-        Engine { state: Arc::new(Mutex::new(state)), send: channel().0 }
+        Engine { state: Arc::new(Mutex::new(state)), send: channel().0, baits: Arc::default() }
     }
 
     pub fn state(&self) -> MutexGuard<'_, State> {
         lock(&self.state)
+    }
+
+    /// Program kapanırken tuzak dosyaları geride bırakma.
+    pub fn close(&self) {
+        let baits = self.baits.lock().unwrap_or_else(|e| e.into_inner()).take();
+        if let Some(b) = baits {
+            let _ = b.remove();
+        }
     }
 
     pub fn send(&self, c: Command) {
@@ -92,14 +108,52 @@ impl Engine {
     }
 }
 
+struct Watch {
+    baits: Arc<Mutex<Option<Baits>>>,
+    touches: Touches,
+    wake: Sender<Command>,
+}
+
+impl Watch {
+    /// Tuzakları ayara göre kurar ya da kaldırır; kurulu tuzak sayısını döndürür.
+    fn apply(&self, store: &Store, on: bool) -> Option<usize> {
+        let mut baits = self.baits.lock().unwrap_or_else(|e| e.into_inner());
+        if !on {
+            if let Some(b) = baits.take() {
+                let _ = b.remove();
+            } else {
+                let _ = bait::clear(store);
+            }
+            return None;
+        }
+        if baits.is_none() {
+            let folder = |name| std::env::var_os(name).map(PathBuf::from);
+            let (local, roaming) = (folder("LOCALAPPDATA")?, folder("APPDATA")?);
+            let wake = self.wake.clone();
+            let touched = move || drop(wake.send(Command::Scan));
+            *baits = Baits::start(store, &local, &roaming, self.touches.clone(), touched).ok();
+        }
+        baits.as_ref().map(|b| b.count)
+    }
+
+    /// Kullanıcı kararını verdi; aynı olay yeniden gösterilmesin.
+    fn forget(&self, key: &str) {
+        bait::lock(&self.touches).retain(|t| touch_subject(&t.proc, &exists).is_none_or(|(k, ..)| k != key));
+    }
+}
+
 fn run(
     store: &Store,
     state: &Mutex<State>,
     commands: &Receiver<Command>,
+    watch: &Watch,
     notify: &dyn Fn(&Finding, Lang),
     repaint: &dyn Fn(),
 ) {
-    let mut collector = Collector::default();
+    let mut collector = Collector::watching(watch.touches.clone());
+    let on = !lock(state).config.no_baits;
+    let baits = watch.apply(store, on);
+    lock(state).baits = baits;
     Scanner::spawn(collector.contents.clone());
     let mut scanner = Scanner::new(collector.contents.clone());
     let mut announced: HashMap<String, Level> = HashMap::new();
@@ -107,7 +161,18 @@ fn run(
     loop {
         if let Some(c) = command.take() {
             let mut config = lock(state).config.clone();
+            let stopping = if let Command::Stop(f) = &c { Some(f.key.clone()) } else { None };
+            let setting = if let Command::SetBaits(on) = &c { Some(*on) } else { None };
             let outcome = execute(c, store, &mut config, &mut scanner);
+            if let (Some(key), Some(Outcome::Stopped(_, r))) = (stopping, &outcome)
+                && r.ok()
+            {
+                watch.forget(&key);
+            }
+            if let Some(on) = setting {
+                let baits = watch.apply(store, on);
+                lock(state).baits = baits;
+            }
             collector.invalidate();
             let mut s = lock(state);
             s.config = config;
@@ -185,6 +250,10 @@ fn execute(c: Command, store: &Store, config: &mut Config, scanner: &mut Scanner
         Command::Delete(r) => store.forget(&r),
         Command::SetLang(l) => {
             config.lang = Some(l);
+            store.save_config(config)
+        }
+        Command::SetBaits(on) => {
+            config.no_baits = !on;
             store.save_config(config)
         }
     };

@@ -1,5 +1,6 @@
 //! Ayarlar ve karantina kasası (`%LOCALAPPDATA%\Kapan`).
 
+use super::bait::Placed;
 use super::reg::Raw;
 use crate::model::{Finding, Hive};
 use crate::text::Lang;
@@ -21,6 +22,8 @@ pub struct Trusted {
 pub struct Config {
     pub lang: Option<Lang>,
     pub trusted: Vec<Trusted>,
+    /// Kullanıcı tuzak dosyaları kapattı mı?
+    pub no_baits: bool,
 }
 
 /// Bir başlangıç kaydını eski haline döndürmek için gereken her şey.
@@ -132,6 +135,19 @@ impl Store {
 
     pub fn save_config(&self, c: &Config) -> io::Result<()> {
         self.write_json(&self.root.join("ayarlar.json"), c)
+    }
+
+    /// Diske konmuş tuzakların listesi (bkz. `bait`).
+    pub fn baits(&self) -> Vec<Placed> {
+        fs::read(self.root.join("tuzaklar.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    pub fn save_baits(&self, list: &[Placed]) -> io::Result<()> {
+        self.write_json(&self.root.join("tuzaklar.json"), &list)
+    }
+
+    pub fn scratch(&self, name: &str) -> PathBuf {
+        self.root.join(name)
     }
 
     pub fn new_record(&self, name: &str, trust: Trusted) -> Record {

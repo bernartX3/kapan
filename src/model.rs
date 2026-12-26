@@ -1,7 +1,7 @@
 //! Kuralların üzerinde çalıştığı veri yapıları. Burada Windows çağrısı yoktur.
 
 use serde::{Deserialize, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::IpAddr;
 
 #[derive(Debug, Clone, Default)]
@@ -96,6 +96,21 @@ pub struct CaptureUse {
     pub device: Device,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub enum BaitKind {
+    Browser,
+    Discord,
+    Wallet,
+}
+
+/// Bir programın Kapan'ın koyduğu tuzak dosyaları açması. Program çoktan kapanmış olabilir.
+#[derive(Debug, Clone)]
+pub struct Touch {
+    pub proc: Proc,
+    /// Anahtar: tuzağın bulunduğu klasör.
+    pub baits: BTreeMap<String, BaitKind>,
+}
+
 /// Sistemin tek bir andaki fotoğrafı.
 #[derive(Debug, Clone, Default)]
 pub struct Snapshot {
@@ -105,6 +120,7 @@ pub struct Snapshot {
     pub conns: Vec<Conn>,
     pub autoruns: Vec<Autorun>,
     pub captures: Vec<CaptureUse>,
+    pub touches: Vec<Touch>,
     /// Anahtar: küçük harfli tam yol.
     pub files: HashMap<String, FileFacts>,
     /// Dosyaların içinde bulunan çalma işaretleri (bkz. `content`). Anahtar: tam yol.
@@ -153,6 +169,8 @@ pub enum Reason {
     KnownStealer { name: String },
     DiscordInjected,
     InUseBy { process: String },
+    TookBait { kinds: Vec<BaitKind>, places: usize },
+    MaybeAMod,
 }
 
 impl Reason {
@@ -168,6 +186,7 @@ impl Reason {
                 | Reason::StealsChatApps
                 | Reason::KnownStealer { .. }
                 | Reason::DiscordInjected
+                | Reason::TookBait { .. }
         )
     }
 }

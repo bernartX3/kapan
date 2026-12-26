@@ -55,6 +55,14 @@ fn command_line(h: &Handle) -> Option<String> {
     Some(String::from_utf16_lossy(units))
 }
 
+/// Tek bir sürecin bilgisi; erişim yoksa `None`.
+pub fn one(pid: u32) -> Option<Proc> {
+    let h = open(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
+    let path = image_path(&h)?;
+    let name = crate::cmdline::base_name(&path).to_string();
+    Some(Proc { pid, ppid: 0, name, cmdline: command_line(&h), started: started(&h), path: Some(path) })
+}
+
 pub fn list() -> io::Result<Vec<Proc>> {
     let snap = Handle(unsafe { CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0) }?);
     let mut e = PROCESSENTRY32W { dwSize: size_of::<PROCESSENTRY32W>() as u32, ..Default::default() };

@@ -1,6 +1,8 @@
-//! Windows'a dokunan her şey burada. `collect` yalnızca okur; değişiklik yapan tek modül `remedy`dir.
+//! Windows'a dokunan her şey burada. `collect` yalnızca okur. Başka programlara
+//! dokunan tek modül `remedy`dir; `bait` ise yalnızca kendi koyduğu tuzak dosyaları yazar ve siler.
 
 pub mod autoruns;
+pub mod bait;
 pub mod collect;
 pub mod files;
 pub mod process;

@@ -1,6 +1,6 @@
 //! Kullanıcıya görünen metinler. Teknik terim yerine sonucu anlatır.
 
-use crate::model::{AutorunKind, Device, Level, Reason};
+use crate::model::{AutorunKind, BaitKind, Device, Level, Reason};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -168,6 +168,27 @@ pub fn reason(r: &Reason, lang: Lang) -> String {
             Lang::Tr => format!("Şu anda {process} kullanıyor; durdurursan o da kapanır"),
             Lang::En => format!("In use by {process}, which will close too if you stop this"),
         },
+        Reason::TookBait { kinds, .. } => {
+            let names: Vec<&str> = kinds
+                .iter()
+                .map(|k| match k {
+                    BaitKind::Browser => lang.pick("tarayıcı", "browser"),
+                    BaitKind::Discord => "Discord",
+                    BaitKind::Wallet => lang.pick("kripto cüzdanı", "crypto wallet"),
+                })
+                .collect();
+            let names = names.join(", ");
+            match lang {
+                Lang::Tr => {
+                    format!("Kapan'ın tuzak olarak koyduğu sahte dosyaları açtı ({names}). Hesap çalanlar böyle yapar")
+                }
+                Lang::En => format!("Opened fake files Kapan placed as bait ({names}). Account stealers do this"),
+            }
+        }
+        Reason::MaybeAMod => t(
+            "Suçlu, Java'nın çalıştırdığı bir mod olabilir. Durdurduktan sonra en son eklediğin modu sil",
+            "A mod run by Java may be to blame. After stopping it, delete the mod you added last",
+        ),
         Reason::RemoteTool { product, connected } => match (lang, connected) {
             (Lang::Tr, true) => format!("{product} çalışıyor ve internete bağlı"),
             (Lang::Tr, false) => format!("{product} çalışıyor"),

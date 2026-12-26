@@ -18,7 +18,7 @@ const MAX_DEPTH: usize = 3;
 /// Desenleri derleme sırasında maskeler. Yoksa Kapan'ın kendi dosyası, içinde bu yazılar
 /// geçtiği için hem kendisine hem de antivirüslere veri çalan program gibi görünürdü.
 const MASK: u8 = 0x5C;
-const fn mask<const N: usize>(s: &[u8; N]) -> [u8; N] {
+pub(crate) const fn mask<const N: usize>(s: &[u8; N]) -> [u8; N] {
     let mut out = [0; N];
     let mut i = 0;
     while i < N {
@@ -26,6 +26,10 @@ const fn mask<const N: usize>(s: &[u8; N]) -> [u8; N] {
         i += 1;
     }
     out
+}
+
+pub(crate) fn unmask(s: &[u8]) -> String {
+    s.iter().map(|b| (b ^ MASK) as char).collect()
 }
 
 macro_rules! patterns {

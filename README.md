@@ -22,6 +22,7 @@ Kapan arka planda birkaç saniyede bir çalışan programlara bakar. RAT gibi da
 | Windows araçlarının içine saklananlar | İnternete bağlanan `RegAsm.exe`, Word'ün başlattığı PowerShell |
 | Kamera ve mikrofonu kullananlar | O sırada kameranı kullanan, yayıncısı belirsiz program |
 | Hesap çalan dosyalar | Discord token'ını webhook'a yollayan mod, kayıtlı tarayıcı şifrelerini okuyan `.exe` |
+| Tuzağa düşen hırsızlar | Kapan'ın koyduğu sahte tarayıcı, Discord veya cüzdan dosyasını açan program |
 | Discord'a eklenen kod | Discord'un `index.js` dosyasına yerleşip her açılışta çalışan zararlı |
 | Uzaktan erişim programları | AnyDesk, TeamViewer ve benzerleri. Zararlı değildir, ama telefon dolandırıcıları kurdurabilir |
 
@@ -35,11 +36,20 @@ Başka bir dosyayı kontrol etmek için **Dosya kontrol et** düğmesine bas ya 
 
 Kapan, Discord token'ını veya şifrelerini kendisi okumaz; yalnızca bunları okuyan kodu arar.
 
+### Tuzak dosyalar
+
+Bir hırsız içindeki yazıları şifreleyip gizlenebilir, ama hesabını çalmak için o dosyaları **açmak zorundadır**. Kapan, artık kullanılmayan bazı tarayıcı, Discord istemcisi ve cüzdanların `AppData` klasörlerine sahte dosyalar koyar. Çalıcıların listelerinde bu programlar hâlâ yer alır, normal programların ise onlara bakması için pek sebep yoktur. Biri açınca Kapan hangi program olduğunu bulur ve sana bildirir; program o sırada kapanmış olsa bile.
+
+- Hangi tuzakların kurulduğu her açılışta rastgele seçilir.
+- O adla bir klasörün zaten varsa Kapan ona dokunmaz.
+- Kapan'dan çıkınca ya da **Ayarlar**'dan kapatınca tuzaklar silinir.
+
 ## Neyi yapamaz?
 
 - **Antivirüsün yerini tutmaz.** Windows Defender açık kalsın; Kapan onunla birlikte çalışır.
 - **Bütün RAT'ları yakalayamaz.** Çekirdeğe yerleşen, geçerli bir imza taşıyan veya temiz bir programın içine DLL olarak giren zararlıları kaçırabilir.
 - **Yazıları iyi şifrelenmiş hırsızları kaçırabilir.** "İz bulunamadı", dosyanın güvenli olduğu anlamına gelmez. `.rar` ve parolalı arşivlerin içine bakamaz.
+- **Tuzaklar her hırsızı yakalamaz.** Yönetici olarak çalışan bir programı, Kapan da yönetici değilse tanıyamaz. İmzalı programlar için alarm vermez. Yalnızca gerçek Chrome veya Discord klasörüne bakan bir hırsız tuzağa uğramaz.
 - **Çalışmayı engellemez.** Yeni bir dosyaya bakması bir iki dakika, çalışan bir programı fark etmesi birkaç saniye sürebilir.
 - **Yanlış alarm verebilir.** İmzasız küçük programlar "Şüpheli" görünebilir. Tanıyorsan "Güveniyorum" de.
 
@@ -65,13 +75,13 @@ cargo test
 cargo build --release
 ```
 
-Testler gerçek süreç, dosya ve kayıt defteri kullanır. "Zararlı" rolünü testin yalnızca bekleyen kendi kopyası oynar; gerçek zararlı gerekmez.
+Testler gerçek süreç, dosya ve kayıt defteri kullanır. "Zararlı" rolünü testin kendi kopyası oynar: yalnızca bekler ya da sahte dosyaları okur; gerçek zararlı gerekmez.
 
 | Dosya | Görevi |
 | --- | --- |
 | `src/rules.rs` | Tespit kuralları ve puanlar. Windows çağrısı yoktur |
 | `src/content.rs` | Dosya içi analiz: jar, zip, exe ve betiklerde aranan izler |
-| `src/win/` | Sistemi okuyan kod. Değişiklik yapan tek dosya `remedy.rs` |
+| `src/win/` | Sistemi okuyan kod. Başka programlara dokunan tek dosya `remedy.rs`; tuzaklar `bait.rs` içinde |
 | `src/app/` | Pencere, bildirimler ve arka plan taraması |
 
 Yeni bir kural eklerken iki test yaz: yakalaması gereken durum ve rahat bırakması gereken en benzer masum durum. Depoya zararlı yazılım örneği **ekleme**.

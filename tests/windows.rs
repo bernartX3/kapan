@@ -3,6 +3,7 @@
 #![cfg(windows)]
 
 use kapan::model::*;
+use kapan::win::bait::{self, Baits, Touches};
 use kapan::win::collect::Collector;
 use kapan::win::files::{DISCORD_CORE, Scanner, holders};
 use kapan::win::reg::{Key, Raw};
@@ -44,6 +45,24 @@ impl Drop for Dummy {
 #[ignore = "yalnızca diğer testlerin başlattığı zararsız kopyada çalışır"]
 fn dummy_sleep() {
     std::thread::sleep(std::time::Duration::from_secs(60));
+}
+
+/// Hırsız rolü: `KAPAN_TEST_OKU` klasöründeki her dosyayı okur, hiçbir yere göndermez.
+/// `KAPAN_TEST_LISTELE` verilirse yalnızca adlarına ve boyutlarına bakar.
+#[test]
+#[ignore = "yalnızca diğer testlerin başlattığı zararsız kopyada çalışır"]
+fn dummy_reader() {
+    fn walk(dir: &Path, read: bool) {
+        for e in fs::read_dir(dir).unwrap().flatten() {
+            let p = e.path();
+            if fs::metadata(&p).unwrap().is_dir() {
+                walk(&p, read);
+            } else if read {
+                fs::read(&p).unwrap();
+            }
+        }
+    }
+    walk(Path::new(&std::env::var("KAPAN_TEST_OKU").unwrap()), std::env::var("KAPAN_TEST_LISTELE").is_err());
 }
 
 fn plant(dir: &Dir, name: &str) -> PathBuf {
@@ -299,4 +318,76 @@ fn shortened_paths_are_expanded() {
         assert_eq!(long_path(&short), long);
     }
     assert_eq!(long_path(Path::new(r"C:\yok\boyle")), PathBuf::from(r"C:\yok\boyle"));
+}
+
+fn read_all(exe: &Path, dir: &Path, only_list: bool) -> u32 {
+    let mut c = Command::new(exe);
+    c.args(["--ignored", "--exact", "dummy_reader"]).env("KAPAN_TEST_OKU", dir).stdout(Stdio::null());
+    if only_list {
+        c.env("KAPAN_TEST_LISTELE", "1");
+    }
+    let mut child = c.spawn().unwrap();
+    let pid = child.id();
+    assert!(child.wait().unwrap().success(), "okuyan program engellenmemeli");
+    pid
+}
+
+#[test]
+fn bait_names_the_program_that_opened_it() {
+    let dir = Dir::new("tuzak");
+    let (local, roaming) = (dir.0.join("yerel"), dir.0.join("gezici"));
+    fs::create_dir_all(&local).unwrap();
+    // Kullanıcının zaten kullandığı bir programa benzeyen klasöre dokunulmamalı.
+    let mine = roaming.join("Armory").join("wallet.dat");
+    fs::create_dir_all(mine.parent().unwrap()).unwrap();
+    fs::write(&mine, "gerçek").unwrap();
+    let (store, touches) = (dir.store(), Touches::default());
+    let baits = Baits::start(&store, &local, &roaming, touches.clone(), || {}).unwrap();
+    let placed = store.baits();
+    assert!(baits.count >= 12 && placed.iter().all(|p| Path::new(&p.path).exists()), "{placed:?}");
+    assert!(!placed.iter().any(|p| p.top.ends_with("Armory")));
+
+    let exe = plant(&dir, "okuyan.exe");
+    read_all(&exe, &local, true);
+    fs::read(&placed[0].path).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    assert!(bait::lock(&touches).is_empty(), "listelemek ya da Kapan'ın kendisi alarm vermemeli");
+
+    let pid = read_all(&exe, &local, false);
+    let seen = bait::lock(&touches).clone();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    assert_eq!(seen[0].proc.pid, pid);
+    assert_eq!(seen[0].baits.len(), 3, "üç tarayıcı klasörünün üçü de görülmeli");
+
+    // Program çoktan kapandı; bulgu yine de dosyasını göstermeli ve karantinaya alınabilmeli.
+    let mut c = Collector::watching(touches);
+    let path = exe.to_string_lossy().to_lowercase();
+    let f = c.scan(&Config::default()).unwrap().into_iter().find(|f| f.key == path).expect("bulgu olmalı");
+    assert_eq!(f.level, Level::Danger);
+    assert!(neutralise(&f, &store).ok());
+    assert!(!exe.exists());
+
+    baits.remove().unwrap();
+    assert!(store.baits().is_empty());
+    assert_eq!(fs::read_dir(&local).unwrap().count(), 0, "geride boş klasör bile kalmamalı");
+    assert_eq!(fs::read_to_string(&mine).unwrap(), "gerçek");
+}
+
+#[test]
+fn changed_bait_is_left_alone() {
+    let dir = Dir::new("tuzak2");
+    let (local, roaming) = (dir.0.join("yerel"), dir.0.join("gezici"));
+    let store = dir.store();
+    fs::create_dir_all(&local).unwrap();
+    fs::create_dir_all(&roaming).unwrap();
+    let baits = Baits::start(&store, &local, &roaming, Touches::default(), || {}).unwrap();
+    let placed = store.baits();
+    let changed = PathBuf::from(&placed[0].path);
+    fs::write(&changed, "başkasının verisi").unwrap();
+    // Kapan çökmüş gibi: nöbet biter ama dosyalar kalır; temizlik listeden yapılır.
+    drop(baits);
+    assert!(Path::new(&placed[1].path).exists());
+    bait::clear(&store).unwrap();
+    assert_eq!(fs::read_to_string(&changed).unwrap(), "başkasının verisi");
+    assert!(placed[1..].iter().all(|p| !Path::new(&p.path).exists()));
 }

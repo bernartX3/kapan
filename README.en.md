@@ -22,6 +22,7 @@ Kapan checks running programs every few seconds. When one behaves like a RAT, it
 | Hiding inside Windows tools | `RegAsm.exe` going online, Word starting PowerShell |
 | Camera and microphone use | An unknown program using your camera right now |
 | Files that steal accounts | A mod sending your Discord token to a webhook, an `.exe` reading saved browser passwords |
+| Thieves that take the bait | A program opening a fake browser, Discord or wallet file placed by Kapan |
 | Code added to Discord | Malware placed in Discord's `index.js` that runs every time Discord opens |
 | Remote access programs | AnyDesk, TeamViewer and similar. Not malware, but phone scammers have people install them |
 
@@ -35,11 +36,20 @@ To check any other file, use **Check a file** or drop it on the window. Do this 
 
 Kapan never reads your Discord token or passwords itself; it only looks for code that does.
 
+### Bait files
+
+A stealer can encrypt its text to hide, but to steal your accounts it **has to open** the files that hold them. Kapan places fake files in the `AppData` folders of a few abandoned browsers, a Discord client and wallets. Stealers still list these programs, while normal programs have little reason to look at them. When something opens one, Kapan finds out which program it was and tells you, even if it has already closed.
+
+- The set of bait files is picked at random each time Kapan starts.
+- If you already have a folder with that name, Kapan leaves it alone.
+- The files are removed when you quit Kapan or turn them off in **Settings**.
+
 ## What it cannot do
 
 - **It does not replace your antivirus.** Keep Windows Defender on.
 - **It cannot catch every RAT.** It can miss kernel malware, malware with a valid signature, and malicious DLLs loaded by a clean program.
 - **It can miss stealers whose text is well encrypted.** "No known signs" does not mean a file is safe. It cannot look inside `.rar` or password-protected archives.
+- **Bait does not catch every thief.** Kapan cannot identify a program running as administrator unless Kapan is too. It does not warn about signed programs. A stealer that only looks at the real Chrome or Discord folder never meets the bait.
 - **It does not block programs from running.** Looking at a new file can take a minute or two; noticing a running program takes a few seconds.
 - **It can be wrong.** Small unsigned programs may look "Suspicious". If you know one, choose "I trust it".
 
@@ -58,9 +68,9 @@ Closing the window keeps protection on. To turn it off, right-click the icon nex
 
 ## Development
 
-You need [Rust](https://rustup.rs) 1.95 or later. Run `cargo test` to test and `cargo build --release` to build. The tests use real processes, files and registry keys; the "malware" is a copy of the test program that only sleeps.
+You need [Rust](https://rustup.rs) 1.95 or later. Run `cargo test` to test and `cargo build --release` to build. The tests use real processes, files and registry keys; the "malware" is a copy of the test program that only sleeps or reads the fake files.
 
-`src/rules.rs` holds the detection rules and makes no Windows calls. `src/content.rs` holds the signs searched for inside files. `src/win/` reads the system, and `remedy.rs` is the only file there that changes anything. `src/app/` is the interface.
+`src/rules.rs` holds the detection rules and makes no Windows calls. `src/content.rs` holds the signs searched for inside files. `src/win/` reads the system, and `remedy.rs` is the only file there that touches other programs; bait files live in `bait.rs`. `src/app/` is the interface.
 
 For each new rule, write two tests: a case it must catch and the closest innocent case it must leave alone. **Do not** add malware samples to the repository.
 
